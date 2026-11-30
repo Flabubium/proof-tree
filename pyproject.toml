@@ -1,0 +1,16 @@
+[project]
+name = "proof-tree"
+version = "0.1.0"
+description = "An AI experiment for building and exploring proof trees."
+requires-python = ">=3.12"
+dependencies = [
+    "datasets",
+    "huggingface-hub",
+    "jax",
+    "mlflow",
+    "openai",
+    "peft",
+    "torch",
+    "transformers",
+    "trl",
+]
