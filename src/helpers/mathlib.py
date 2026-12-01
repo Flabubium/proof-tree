@@ -38,13 +38,11 @@ class MathlibDataset:
         if self.revision is not None:
             load_kwargs["revision"] = self.revision
 
-        dataset = load_dataset(self.dataset_name, **load_kwargs)
-        if not isinstance(dataset, Dataset):
-            raise TypeError(
-                f"Expected split {self.split!r} to produce a Dataset, "
-                f"got {type(dataset).__name__}."
-            )
-
+        dataset = load_dataset(
+            self.dataset_name,
+            split=self.split,
+            revision=self.revision,
+        )
         return self.prepare(dataset)
 
     def prepare(self, dataset: Dataset) -> Dataset:
