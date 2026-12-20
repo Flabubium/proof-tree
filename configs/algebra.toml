@@ -1,0 +1,33 @@
+[cohort]
+dataset_name = "phanerozoic/Lean4-Mathlib"
+revision = "f17915ed50d1bdeb2e12cf05e005f73a60e71bce"
+domains = ["Algebra", "GroupTheory", "RingTheory", "LinearAlgebra"]
+seed = 42
+per_domain = 40
+
+[capture]
+positions = "all"  # all forwarded tokens, prompt only, or boundary only: all/prompt/boundary
+mlp_activations = false
+token_nll = false
+
+[models.debug]
+model_id = "Qwen/Qwen3-0.6B-Base"
+revision = "da87bfb608c14b7cf20ba1ce41287e8de496c0cd"
+
+[models.control]
+model_id = "Qwen/Qwen3-4B-Base"
+revision = "906bfd4b4dc7f14ee4320094d8b41684abff8539"
+
+[models.qwen]
+model_id = "Qwen/Qwen3-8B-Base"
+revision = "49e3418fbbbca6ecbdf9608b4d22e5a407081db4"
+
+[models.olmo]
+model_id = "allenai/Olmo-3-1025-7B"
+revision = "a81bae42db3975be1671e27b9c9a56da1a9f980f"
+
+# Deferred: requires loop-aware instrumentation, not the dense adapter.
+[models.inkling]
+model_id = "thinkingmachines/Inkling-2-Mini-Base"
+revision = "b733a3f3232b24bf3f8015d80ca16705d972d40a"
+deferred = true
