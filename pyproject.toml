@@ -1,10 +1,13 @@
 [project]
 name = "proof-tree"
 version = "0.1.0"
-description = "An AI experiment for building and exploring proof trees."
+description = "Compare mathematical representations and proof prediction across language models."
 requires-python = ">=3.12"
 dependencies = [
     "datasets",
+    "numpy",
+    "scikit-learn",
+    "safetensors",
     "huggingface-hub",
     "jax",
     "mlflow",
@@ -14,3 +17,13 @@ dependencies = [
     "transformers",
     "trl",
 ]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[project.scripts]
+proof-tree = "math_circuits.cli:main"
+
+[tool.uv.build-backend]
+module-name = "math_circuits"
