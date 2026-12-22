@@ -137,8 +137,13 @@ class Analysis(unittest.TestCase):
                 str(self.root / "changed.npz"),
                 *options,
             ]
-            with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as out:
+            with (
+                patch("sys.argv", argv),
+                patch("math_circuits.cli.tracked_run") as tracking,
+                redirect_stdout(io.StringIO()) as out,
+            ):
                 main()
+                tracking.assert_not_called()
             return [json.loads(line) for line in out.getvalue().splitlines()]
 
         self.assertEqual(run("effects")[0]["delta_bits_per_byte"], {"A": 0, "B": 2})

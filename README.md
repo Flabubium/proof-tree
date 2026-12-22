@@ -16,6 +16,14 @@ uv run proof-tree effects runs/dev.npz runs/ablated.npz
 
 `capture` defaults to CPU, the development split and all forwarded tokens. Use `--device cuda:0` for a GPU. Reuse the same cohort across models and choose a fresh output path for each run. Keep each `.npz` index beside its `.npz.tensors/` directory.
 
+## MLflow tracking
+
+Only `prepare` and `capture` log runs by default. Capture records provenance, example counts, mean NLL and mean bits per byte (overall and by domain). Offline analysis commands never contact MLflow. Experiments can use `with tracked_run("my-study") as tracker:` from `math_circuits.tracking` to log their own parameters, metrics and artefacts.
+
+Open the UI with `uv run mlflow ui --backend-store-uri sqlite:///runs/mlflow.db`. To skip tracking, put `--no-tracking` before the command.
+
+Set `MLFLOW_EXPERIMENT_NAME` (default `proof-tree`) or `MLFLOW_TRACKING_URI` in the environment to override the defaults. A remote tracker receives parameters, file paths, metrics, the prepared cohort (including proofs) and configuration. Activation shards and NPZ indices stay local.
+
 ## File structure
 
 ```text
@@ -25,6 +33,7 @@ src/math_circuits/
   data.py                Mathlib loading and cohort sampling
   models.py              Model loading, activation hooks and ablation
   storage.py             Capture persistence and retrieval
+  tracking.py            Optional MLflow run tracking
   representations.py     Token selection and pooling
   analysis.py            Similarity, probing and intervention metrics
 src/experiments/         Experiment-specific code

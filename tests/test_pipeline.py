@@ -1,6 +1,10 @@
 """Offline integration tests: real decoder implementations with random tiny weights."""
 
+import io
+import json
+import os
 import tempfile
+from contextlib import chdir, redirect_stdout
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +17,7 @@ from transformers import Olmo3Config, Olmo3ForCausalLM, Qwen3Config, Qwen3ForCau
 
 from math_circuits.analysis import compare, domain_probe, effects, layer_cka
 from math_circuits.storage import capture
+from math_circuits.cli import main
 from math_circuits.data import MathlibDataset, cohort
 from math_circuits.models import CaptureConfig, DenseAdapter
 
@@ -177,6 +182,64 @@ class Pipeline(unittest.TestCase):
                         index["states"][i],
                     )
                 self.assertNotEqual(*lengths)
+
+    def test_local_tracking(self):
+        from mlflow import MlflowClient
+
+        config = Path("configs/algebra.toml").resolve()
+        adapter = self.models[0]
+
+        def run(*args):
+            with (
+                patch("sys.argv", ["proof-tree", "--config", str(config), *args]),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                main()
+            return out.getvalue()
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            chdir(folder),
+            patch.dict(
+                os.environ, MLFLOW_TRACKING_URI="", MLFLOW_EXPERIMENT_NAME="test"
+            ),
+            patch.object(MathlibDataset, "load", return_value=self.data),
+            patch("math_circuits.data.cohort", return_value=self.rows),
+            patch(
+                "math_circuits.models.load_model",
+                return_value=(adapter.model, adapter.tokeniser),
+            ),
+        ):
+            run("prepare", "manifest.json")
+            run("capture", "manifest.json", "dev.npz", "--model", "debug")
+            self.assertIn("cka", json.loads(run("compare", "dev.npz", "dev.npz")))
+            with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+                run("prepare", "manifest.json")
+            client = MlflowClient(tracking_uri="sqlite:///runs/mlflow.db")
+            experiment = client.get_experiment_by_name("test")
+            assert experiment is not None
+            runs = client.search_runs([experiment.experiment_id])
+            self.assertEqual(
+                sorted(r.info.status for r in runs), ["FAILED"] + ["FINISHED"] * 2
+            )
+            self.assertEqual({r.info.run_name for r in runs}, {"prepare", "capture"})
+            capture_run = next(r for r in runs if r.info.run_name == "capture")
+            self.assertEqual(
+                set(capture_run.data.metrics),
+                {
+                    "examples",
+                    "mean_nll",
+                    "mean_bits_per_byte",
+                    "bits_per_byte/A",
+                    "bits_per_byte/B",
+                },
+            )
+            self.assertEqual(capture_run.data.params["split"], "dev")
+            self.assertNotIn("zero_mlp", capture_run.data.params)
+            self.assertEqual(
+                [f.path for f in client.list_artifacts(capture_run.info.run_id)],
+                ["config.json"],
+            )
 
     def test_cross_family(self):
         with tempfile.TemporaryDirectory() as folder:

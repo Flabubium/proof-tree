@@ -10,6 +10,7 @@ import numpy as np
 from .analysis import activation_effects, compare, domain_probe, effects
 from .representations import POOLINGS
 from .storage import COMPONENTS, capture, load_index
+from .tracking import tracked_run
 
 
 def prepare(config):
@@ -26,6 +27,9 @@ def prepare(config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/algebra.toml"))
+    parser.add_argument(
+        "--no-tracking", action="store_true", help="Skip MLflow for this command"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     prep = commands.add_parser(
         "prepare", help="Build a shared file-separated pilot cohort"
@@ -67,9 +71,8 @@ def main():
             print(json.dumps({"delta_bits_per_byte": means, "statistics": stats}))
         return
     if args.command == "activation-effects":
-        for row in activation_effects(
-            load_index(args.clean), load_index(args.changed), component=args.component
-        ):
+        a, b = load_index(args.clean), load_index(args.changed)
+        for row in activation_effects(a, b, component=args.component):
             # A zero vector has no direction; emit JSON null rather than NaN.
             cosine = np.asarray(row["cosine"], dtype=float)
             nullable = cosine.astype(object)
@@ -80,35 +83,45 @@ def main():
             )
         return
     if args.command == "compare":
+        a, b = load_index(args.left), load_index(args.right)
         matrix = compare(
-            load_index(args.left),
-            load_index(args.right),
+            a,
+            b,
             component=args.component,
             pooling=args.pooling,
         )
-        print(
-            json.dumps(
-                {
-                    "cka": matrix.tolist(),
-                    "component": args.component,
-                    "pooling": args.pooling,
-                }
-            )
-        )
+        report = {
+            "cka": matrix.tolist(),
+            "component": args.component,
+            "pooling": args.pooling,
+        }
+        print(json.dumps(report))
         return
     if args.command == "probe":
         with np.load(args.train) as a, np.load(args.dev) as b:
-            print(json.dumps({"macro_f1": domain_probe(a, b)}))
+            scores = domain_probe(a, b)
+            print(json.dumps({"macro_f1": scores}))
         return
 
+    with tracked_run(args.command, enabled=not args.no_tracking) as tracker:
+        collect(args, parser, tracker)
+
+
+def collect(args, parser, tracker):
     config = tomllib.loads(args.config.read_text())
     if args.output.exists():
         parser.error("Use a new output path; existing files will not be replaced")
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    if tracker:
+        tracker.params(config["cohort"])
+        tracker.params({"output": args.output})
     if args.command == "prepare":
         manifest = prepare(config)
         with args.output.open("x") as out:
             json.dump(manifest, out, ensure_ascii=False, indent=2)
+        if tracker:
+            tracker.artifact("cohort.json", manifest)
+            tracker.metrics({"examples": len(manifest["rows"])})
         print(f"Prepared {len(manifest['rows'])} examples")
         return
 
@@ -121,6 +134,18 @@ def main():
     from .models import CaptureConfig, DenseAdapter, load_model
 
     settings = CaptureConfig(**config.get("capture", {}))
+    if tracker:
+        tracker.params(
+            {
+                "model": args.model,
+                "split": args.split,
+                "manifest": args.manifest,
+                "model_id": spec["model_id"],
+                "model_revision": spec.get("revision"),
+                "shard_directory": str(args.output) + ".tensors",
+            }
+        )
+        tracker.artifact("config.json", config)
     adapter = DenseAdapter(*load_model(**spec, device=args.device))
     result = capture(
         adapter,
@@ -131,6 +156,8 @@ def main():
         output=args.output,
         config=settings,
     )
+    if tracker:
+        tracker.capture_summary(result)
     print(
         "States:",
         result["states"].shape,
