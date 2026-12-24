@@ -7,8 +7,8 @@ per_domain = 40
 
 [capture]
 positions = "all"  # all forwarded tokens, prompt only, or boundary only: all/prompt/boundary
-mlp_activations = false
-token_nll = false
+mlp_activations = true
+token_nll = true
 
 [inference]
 max_batch_size = 16
