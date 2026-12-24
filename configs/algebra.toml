@@ -10,6 +10,18 @@ positions = "all"  # all forwarded tokens, prompt only, or boundary only: all/pr
 mlp_activations = false
 token_nll = false
 
+[inference]
+max_batch_size = 16
+max_batch_tokens = 2048  # padded forwarded positions across the batch
+max_sequence_tokens = 2048  # per example, including the final label
+length_bucketing = true
+# attention_backend = "sdpa"  # otherwise use the model's default
+
+[storage]
+async_write = true
+writer_threads = 2
+max_pending_batches = 2
+
 [models.debug]
 model_id = "Qwen/Qwen3-0.6B-Base"
 revision = "da87bfb608c14b7cf20ba1ce41287e8de496c0cd"

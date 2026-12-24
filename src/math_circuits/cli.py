@@ -1,4 +1,4 @@
-"""Explicit single-model runs. No implicit model download or GPU selection."""
+"""Capture explicitly selected checkpoints and analyse stored observations."""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ import numpy as np
 
 from .analysis import activation_effects, compare, domain_probe, effects
 from .representations import POOLINGS
-from .storage import COMPONENTS, capture, load_index
+from .storage import COMPONENTS, StorageConfig, load_index
 from .tracking import tracked_run
 
 
@@ -46,6 +46,26 @@ def main():
     run.add_argument(
         "--zero-mlp", type=int, help="Zero-based block index at the last prompt token"
     )
+    multi = commands.add_parser("collect", help="Reuse each checkpoint across splits")
+    multi.add_argument("manifest", type=Path)
+    multi.add_argument(
+        "output", type=Path, help="Directory for MODEL-SPLIT.npz indices"
+    )
+    multi.add_argument("--models", nargs="+", required=True)
+    multi.add_argument(
+        "--splits", nargs="+", choices=["train", "dev", "test"], default=["dev"]
+    )
+    multi.add_argument("--devices", nargs="+", default=["cpu"])
+    multi.add_argument(
+        "--execution",
+        choices=["sequential", "concurrent", "parallel"],
+        default="sequential",
+    )
+    multi.add_argument("--zero-mlp", type=int)
+    for command in (run, multi):
+        command.add_argument(
+            "--resume", action="store_true", help="Validate and reuse matching shards"
+        )
     for name, labels, help_text in [
         ("compare", ("left", "right"), "Layerwise CKA"),
         ("probe", ("train", "dev"), "Development macro F1"),
@@ -103,19 +123,17 @@ def main():
             print(json.dumps({"macro_f1": scores}))
         return
 
-    with tracked_run(args.command, enabled=not args.no_tracking) as tracker:
-        collect(args, parser, tracker)
-
-
-def collect(args, parser, tracker):
     config = tomllib.loads(args.config.read_text())
-    if args.output.exists():
-        parser.error("Use a new output path; existing files will not be replaced")
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    if tracker:
-        tracker.params(config["cohort"])
-        tracker.params({"output": args.output})
-    if args.command == "prepare":
+    if args.command != "prepare":
+        collect(args, parser, config)
+        return
+    with tracked_run(args.command, enabled=not args.no_tracking) as tracker:
+        if args.output.exists():
+            parser.error("Use a new output path; existing files will not be replaced")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        if tracker:
+            tracker.params(config["cohort"])
+            tracker.params({"output": args.output})
         manifest = prepare(config)
         with args.output.open("x") as out:
             json.dump(manifest, out, ensure_ascii=False, indent=2)
@@ -125,42 +143,94 @@ def collect(args, parser, tracker):
         print(f"Prepared {len(manifest['rows'])} examples")
         return
 
-    spec = config["models"].get(args.model)
-    if not spec or spec.get("deferred"):
-        parser.error("Unknown model or unsupported architecture; see the model config")
+
+def collect(args, parser, config):
+    from .batching import InferenceConfig
+    from .inference import capture, schedule
+    from .models import CaptureConfig
+
+    single = args.command == "capture"
+    names = [args.model] if single else args.models
+    splits = [args.split] if single else args.splits
+    if len(set(names)) != len(names) or len(set(splits)) != len(splits):
+        parser.error("Select each model and split only once")
+    specs = config["models"]
+    for name in names:
+        if name not in specs or specs[name].get("deferred") or Path(name).name != name:
+            parser.error(
+                "Unknown model or unsupported architecture; see the model config"
+            )
+    if args.zero_mlp is not None and args.zero_mlp < 0:
+        parser.error("MLP index must be non-negative")
     manifest = json.loads(args.manifest.read_text())
     if manifest["config"] != config["cohort"]:
         parser.error("Manifest and cohort configuration differ")
-    from .models import CaptureConfig, DenseAdapter, load_model
-
     settings = CaptureConfig(**config.get("capture", {}))
-    if tracker:
-        tracker.params(
-            {
-                "model": args.model,
-                "split": args.split,
-                "manifest": args.manifest,
-                "model_id": spec["model_id"],
-                "model_revision": spec.get("revision"),
-                "shard_directory": str(args.output) + ".tensors",
-            }
-        )
-        tracker.artifact("config.json", config)
-    adapter = DenseAdapter(*load_model(**spec, device=args.device))
-    result = capture(
-        adapter,
-        manifest,
-        args.split,
-        spec,
-        args.zero_mlp,
-        output=args.output,
-        config=settings,
-    )
-    if tracker:
-        tracker.capture_summary(result)
-    print(
-        "States:",
-        result["states"].shape,
-        "mean bits/byte:",
-        np.mean(result["bits_per_byte"]),
+    inference = InferenceConfig(**config.get("inference", {}))
+    storage = StorageConfig(**config.get("storage", {}))
+    outputs = {}
+    for split in splits:
+        if not any(row["split"] == split for row in manifest["rows"]):
+            parser.error(f"Empty split: {split}")
+        for name in names:
+            output = args.output if single else args.output / f"{name}-{split}.npz"
+            if not args.resume and (
+                output.exists() or Path(str(output) + ".tensors").exists()
+            ):
+                parser.error(f"{output}: use a fresh output or --resume")
+            outputs[name, split] = output
+
+    def run(name, adapter, retry):
+        spec = specs[name]
+        for split in splits:
+            output = outputs[name, split]
+            if retry and output.exists():
+                continue
+            with tracked_run("capture", enabled=not args.no_tracking) as tracker:
+                if tracker:
+                    tracker.params(config["cohort"])
+                    tracker.params(
+                        dict(
+                            output=output,
+                            model=name,
+                            split=split,
+                            manifest=args.manifest,
+                            model_id=spec["model_id"],
+                            model_revision=spec.get("revision"),
+                            shard_directory=str(output) + ".tensors",
+                        )
+                    )
+                    tracker.artifact("config.json", config)
+                result = capture(
+                    adapter,
+                    manifest,
+                    split,
+                    spec,
+                    args.zero_mlp,
+                    output=output,
+                    config=settings,
+                    inference=inference,
+                    storage=storage,
+                    resume=args.resume or retry,
+                )
+                if tracker:
+                    tracker.capture_summary(result)
+                print(
+                    name,
+                    split,
+                    "States:",
+                    result["states"].shape,
+                    "mean bits/byte:",
+                    np.mean(result["bits_per_byte"]),
+                    flush=True,
+                )
+
+    schedule(
+        names,
+        [args.device] if single else args.devices,
+        "sequential" if single else args.execution,
+        specs,
+        run,
+        inference,
+        settings,
     )
